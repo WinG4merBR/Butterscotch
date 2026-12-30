@@ -8,6 +8,10 @@
 // which enables miniaudio's built-in OGG Vorbis decoding support.
 #include "stb_vorbis.c"
 
+#undef L
+#undef C
+#undef R
+
 #define MA_NO_FLAC
 #define MA_NO_MP3
 #define MINIAUDIO_IMPLEMENTATION
@@ -18,6 +22,10 @@
 #include "miniaudio.h"
 #if defined(__GNUC__) || defined(__clang__)
 #pragma GCC diagnostic pop
+#endif
+
+#if defined(PLATFORM_WIN10MOBILE)
+#include "xaudio2_output.h"
 #endif
 
 // You may be wondering wtf is this:
@@ -120,10 +128,75 @@ static char* resolveExternalPath(MaAudioSystem* ma, Sound* sound) {
 
 // ===[ Vtable Implementations ]===
 
+static void maLogCallback(void* pUserData, ma_uint32 logLevel, const char* pMessage)
+{
+    (void)pUserData;
+    if (pMessage == nullptr)
+        return;
+
+    switch (logLevel)
+    {
+        case MA_LOG_LEVEL_ERROR:
+            logError("miniaudio: %s", pMessage);
+            break;
+        case MA_LOG_LEVEL_WARNING:
+            logWarn("miniaudio: %s", pMessage);
+            break;
+        case MA_LOG_LEVEL_INFO:
+            logInfo("miniaudio: %s", pMessage);
+            break;
+        default:
+            break;
+    }
+}
+
+#if defined(PLATFORM_WIN10MOBILE)
+#define MA_XAUDIO2_SAMPLE_RATE 48000
+#define MA_XAUDIO2_CHANNELS 2
+#define MA_XAUDIO2_FRAMES 512
+
+static void maXAudio2Render(void* userData, float* frames, uint32_t frameCount)
+{
+    MaAudioSystem* ma = (MaAudioSystem*)userData;
+    ma_uint64 framesRead = 0;
+    ma_result result = ma_engine_read_pcm_frames(&ma->engine, frames, frameCount, &framesRead);
+    if (result != MA_SUCCESS || framesRead < frameCount) {
+        ma_uint64 firstSilentFrame = (result == MA_SUCCESS) ? framesRead : 0;
+        memset(frames + firstSilentFrame * MA_XAUDIO2_CHANNELS, 0,
+            (size_t)(frameCount - firstSilentFrame) * MA_XAUDIO2_CHANNELS * sizeof(float));
+    }
+}
+#endif
 static void maInit(AudioSystem* audio, DataWin* dataWin, FileSystem* fileSystem) {
     MaAudioSystem* ma = (MaAudioSystem*) audio;
     arrput(ma->base.audioGroups, dataWin);
     ma->fileSystem = fileSystem;
+
+    ma->logInitialized = (ma_log_init(NULL, &ma->log) == MA_SUCCESS);
+    if (ma->logInitialized) {
+        ma_log_register_callback(&ma->log, ma_log_callback_init(maLogCallback, NULL));
+    }
+
+#if defined(PLATFORM_WIN10MOBILE)
+    ma_engine_config config = ma_engine_config_init();
+    config.noDevice = MA_TRUE;
+    config.channels = MA_XAUDIO2_CHANNELS;
+    config.sampleRate = MA_XAUDIO2_SAMPLE_RATE;
+    if (ma->logInitialized) {
+        config.pLog = &ma->log;
+    }
+
+    logInfo("Audio: initializing miniaudio engine for XAudio2 output\n");
+    ma_result result = ma_engine_init(&config, &ma->engine);
+    if (result != MA_SUCCESS) {
+        logError("Audio: Failed to initialize miniaudio engine (error %d)\n", result);
+        return;
+    }
+#else
+    ma_context_config contextConfig = ma_context_config_init();
+    if (ma->logInitialized) {
+        contextConfig.pLog = &ma->log;
+    }
 
     ma_device_config deviceConfig = ma_device_config_init(ma_device_type_playback);
     deviceConfig.playback.format   = ma_format_f32;
@@ -132,20 +205,35 @@ static void maInit(AudioSystem* audio, DataWin* dataWin, FileSystem* fileSystem)
     deviceConfig.periodSizeInMilliseconds = 10;
     deviceConfig.dataCallback = ma_engine_data_callback_internal;
     deviceConfig.pUserData    = &ma->engine;
-    ma_result deviceResult = ma_device_init(NULL, &deviceConfig, &ma->device);
+    ma_result deviceResult = ma_device_init_ex(NULL, 0, &contextConfig, &deviceConfig, &ma->device);
     if (deviceResult != MA_SUCCESS) {
         logError("Audio: Failed to initialize playback device (error %d)\n", deviceResult);
         return;
     }
+
+    logInfo("Audio: backend='%s' device='%s' format=%s sampleRate=%u channels=%u state=%d\n",
+        ma_get_backend_name(ma->device.pContext->backend),
+        ma->device.playback.name,
+        ma_get_format_name(ma->device.playback.format),
+        ma->device.sampleRate,
+        ma->device.playback.channels,
+        (int) ma_device_get_state(&ma->device));
+
     ma_engine_config config = ma_engine_config_init();
     config.pDevice = &ma->device;
-    
+    if (ma->logInitialized) {
+        config.pLog = &ma->log;
+    }
+
     ma_result result = ma_engine_init(&config, &ma->engine);
     if (result != MA_SUCCESS) {
         logError("Audio: Failed to initialize miniaudio engine (error %d)\n", result);
         ma_device_uninit(&ma->device);
         return;
     }
+
+    logInfo("Audio: engine started, device state=%d\n", (int) ma_device_get_state(&ma->device));
+#endif
 
     memset(ma->instances, 0, sizeof(ma->instances));
     ma->nextInstanceCounter = 0;
@@ -157,12 +245,24 @@ static void maInit(AudioSystem* audio, DataWin* dataWin, FileSystem* fileSystem)
         ma->listenerGains[i] = 1.0f;
     }
 
+#if defined(PLATFORM_WIN10MOBILE)
+    ma->xaudio2 = maXAudio2OutputCreate(ma, maXAudio2Render, MA_XAUDIO2_SAMPLE_RATE, MA_XAUDIO2_CHANNELS, MA_XAUDIO2_FRAMES);
+    if (ma->xaudio2 == NULL) {
+        logError("Audio: XAudio2 output unavailable; game will be silent\n");
+    }
+#endif
+
     logInfo("Audio: miniaudio engine initialized\n");
 }
 
 static void maDestroy(AudioSystem* audio) {
     Fmod_audioDestroy(audio);
     MaAudioSystem* ma = (MaAudioSystem*) audio;
+
+#if defined(PLATFORM_WIN10MOBILE)
+    maXAudio2OutputDestroy(ma->xaudio2);
+    ma->xaudio2 = NULL;
+#endif
 
     free(audio->groupGains);
 
@@ -196,8 +296,15 @@ static void maDestroy(AudioSystem* audio) {
     }
     arrfree(ma->base.audioGroups);
 
+#if defined(PLATFORM_WIN10MOBILE)
+    ma_engine_uninit(&ma->engine);
+#else
     ma_device_uninit(&ma->device);
     ma_engine_uninit(&ma->engine);
+#endif
+    if (ma->logInitialized) {
+        ma_log_uninit(&ma->log);
+    }
     free(ma);
 }
 
@@ -543,12 +650,24 @@ static void maResumeAll(AudioSystem* audio) {
 
 static void maSuspend(AudioSystem* audio) {
     MaAudioSystem* ma = (MaAudioSystem*) audio;
+#if defined(PLATFORM_WIN10MOBILE)
+    if (ma->xaudio2 != NULL) {
+        maXAudio2OutputSetSuspended(ma->xaudio2, true);
+    }
+#else
     ma_device_stop(ma_engine_get_device(&ma->engine));
+#endif
 }
 
 static void maResume(AudioSystem* audio) {
     MaAudioSystem* ma = (MaAudioSystem*) audio;
+#if defined(PLATFORM_WIN10MOBILE)
+    if (ma->xaudio2 != NULL) {
+        maXAudio2OutputSetSuspended(ma->xaudio2, false);
+    }
+#else
     ma_device_start(ma_engine_get_device(&ma->engine));
+#endif
 }
 
 static void maSetSoundGain(AudioSystem* audio, int32_t soundOrInstance, float gain, uint32_t timeMs) {

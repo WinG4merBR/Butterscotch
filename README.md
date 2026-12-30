@@ -71,6 +71,7 @@ Some games may also have issues if they use an *external extension* for stuff li
 ## Supported Platforms
 
 * Windows
+* Windows 10 Mobile (UWP, minimum 10.0.14393.0)
 * macOS
 * Web
 * PlayStation 2
@@ -149,6 +150,7 @@ MIPS big-endian builds do not have ffmpeg compiled in and won't work with functi
 | WebAssembly | [butterscotch-web.zip](https://nightly.link/ButterscotchRunner/Butterscotch/workflows/build/main/butterscotch-web.zip) | [Play online](https://butterscotch.mrpowergamerbr.com/web/) |
 | Android | [butterscotch-android.zip](https://nightly.link/ButterscotchRunner/Butterscotch/workflows/build/main/butterscotch-android.zip) | <a href="https://play.google.com/store/apps/details?id=net.perfectdreams.butterscotch&referrer=utm_source%3Dgithub%26utm_medium%3Dreferral%26utm_content%3Dgithub-readme"><img width="159" height="47" alt="GetItOnGooglePlay_Badge_Web_color_English" src="https://github.com/user-attachments/assets/c6be56cb-68ca-41d6-b479-3bf2a95f0ba6" /></a></div> |
 | webOS | [butterscotch-webos.zip](https://nightly.link/ButterscotchRunner/Butterscotch/workflows/build/main/butterscotch-webos.zip) | After installing the IPK, place the game's `data.win` and other required files in `/media/developer/apps/usr/palm/applications/com.mrpowergamerbr.butterscotch/` |
+| Windows 10 Mobile | [butterscotch-win10mobile.zip](https://nightly.link/ButterscotchRunner/Butterscotch/workflows/build/main/butterscotch-win10mobile.zip) | <a href="https://store.live.net.co/game/502" target="_blank"><img src="https://edge.live.net.co/images/store/2025_GetButton_Black.png" style="width: 159px;" alt="Get Butterscotch from Live Store"></a> |
 
 ## Community Ports
 
@@ -167,6 +169,55 @@ If you are using CLion, set the platform in `Settings` > `Build, Execution, Depl
 Windows, Linux, and macOS builds automatically include Discord Rich Presence when a C++14 compiler is available. Use `--no-discord-rpc` to disable presence at runtime, or `-DENABLE_DISCORD_RPC=OFF` to build without it.
 
 Then run Butterscotch with `./butterscotch` - it will automatically search for `data.win`, `assets/game.unx`, `assets/game.droid` or `../Resources/game.ios` relative to the binary, otherwise you can specify a path with `./butterscotch /path/to/data.win`. you can also run ./butterscotch with no arguments to get to the TUI where you can add games to access them easier.
+
+### Windows 10 Mobile (UWP)
+
+The `win10mobile` target builds a UWP app for the Windows 10 family, targeting a minimum OS version of `10.0.14393.0` (Windows 10 Anniversary Update). It is designed for Windows 10 Mobile devices and can also be built for the x86 UWP emulator; ARM and x86 packages are bundled together in a universal `.appxbundle`.
+
+How the port is organized:
+* `src/w10/` contains the native runner bridge (`main.c`), ZIP extraction (`zip.c` using miniz), logging, and platform helper code. It builds as `butterscotch.dll` and exposes a C API to the UWP frontend.
+* `src/w10/frontend/` is the C++/CX XAML app. It uses `SwapChainPanel` for rendering, `SplitView` for the sidebar, a native `CommandBar` for commands, and `ProgressRing` while importing or loading games.
+* Rendering uses ANGLE EGL with a Direct3D 11 display at feature level 9.3 (with an unrestricted fallback) and an OpenGL ES 2.0 context. The existing modern GL renderer runs with Windows 10 Mobile adjustments for GLES 2.0 (no VAO and 16-bit depth renderbuffers).
+* Audio uses miniaudio as the mixer/decoder in no-device mode, with a native XAudio2 output backend (`src/audio/miniaudio/xaudio2_output.cpp`) feeding a float stereo source voice. This supports WAD `AUDO` entries, streaming OGG files, and external files resolved by `OverlayFileSystem`.
+* Input is handled through pointer events on the `SwapChainPanel`, responsive on-screen touch controls, `CoreWindow` keyboard events, and `Windows.Gaming.Input.Gamepad` events. Touch controls can be toggled from the pause menu.
+
+Game library and storage:
+* Importing a game opens a `.zip` picker. The selected ZIP is copied to `LocalState`, extracted natively to `LocalState\games\<id>\` (stripping a single common top-level folder such as `Undertale/`), and validated by checking `data.win`. Files extracted beside `data.win` include external audio and other assets.
+* The library is reconstructed from the extracted game folders in `LocalState\games` on every launch, so imported games stay listed across restarts; display names come from `name.txt` beside `data.win` (falling back to `library.json`, legacy `LocalSettings` entries, or the WAD GEN8 name). Each game gets its own saves directory at `LocalState\saves_<id>`.
+* Deleting a game removes its metadata, extracted game folder, and saves folder. If it was the last-played game, the live tile is cleared.
+* Selecting a game from the home list starts the runner and updates a `TileNotification` live tile with the last-played game name.
+* The library header reports the total storage used by imported games (and their saves) and updates immediately whenever a game is added or removed.
+* Runtime logs are written to `ApplicationData.Current.LocalFolder\butterscotch.log` (usually `LocalState\butterscotch.log`), which is useful for diagnosing device/emulator issues.
+
+Build requirements:
+* Visual Studio with the C++ UWP / C++/CX tools (the project supports the v140/v141 MSVC toolset) and MSBuild
+* Windows 10 SDK `10.0.14393.0` and the Windows Mobile extensions for UWP
+* ANGLE for Windows Store/UWP (`ANGLE.WindowsStore`) with `Include/`, `libEGL`/`libGLESv2`, and ARM or x86 binaries for the target architecture
+
+Build the native engine first (use a separate build directory per architecture):
+
+```bash
+cmake -B build-w10-arm -G Ninja \
+  -DCMAKE_TOOLCHAIN_FILE=cmake/win10mobile.cmake \
+  -DCMAKE_SYSTEM_PROCESSOR=ARM \
+  -DPLATFORM=win10mobile \
+  -DANGLE_DIR=C:/path/to/angle-arm
+cmake --build build-w10-arm
+
+cmake -B build-w10-x86 -G Ninja \
+  -DCMAKE_TOOLCHAIN_FILE=cmake/win10mobile.cmake \
+  -DCMAKE_SYSTEM_PROCESSOR=x86 \
+  -DPLATFORM=win10mobile \
+  -DANGLE_DIR=C:/path/to/angle-x86
+cmake --build build-w10-x86
+```
+
+This produces `butterscotch.dll` and its import library for each architecture. Open `src/w10/frontend/Butterscotch.sln` in Visual Studio (or build `Butterscotch.vcxproj` with MSBuild), set `AngleDir` to the ANGLE root and `ButterscotchNativeBuildDir` to the directory containing `butterscotch.dll`/`butterscotch.lib`, and compile the `ARM` and `Win32` (x86) configurations. The frontend packages `butterscotch.dll`, `libEGL.dll`, and `libGLESv2.dll` from those directories.
+
+For packaging and sideloading:
+* The package manifest `Publisher` must match the signing certificate subject. Import the matching `.cer` on the device/emulator before installing.
+* Package the built frontend layout with `makeappx pack`, sign the `.appx` with `signtool`, bundle the architecture-specific `.appx` files (ARM and x86) with `makeappx bundle`, and sign the `.appxbundle`. A `Microsoft.VCLibs.<arch>.14.00.appx` dependency must also be installed/available on the target.
+* The app targets `Windows.Mobile` with `MinVersion`/`MaxVersionTested` `10.0.14393.0`. Physical Lumia devices use ARM; the Windows 10 Mobile 14393 XDE emulator is x86. Both architectures are included in the universal `.appxbundle` produced by the Windows 10 Mobile workflow.
 
 ## CLI parameters
 

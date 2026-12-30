@@ -11,3 +11,14 @@ compat/config.mk
 src/android/frontend/.gradle/
 src/android/frontend/app/.cxx/
 src/android/frontend/local.properties
+
+# Windows 10 UWP frontend artifacts
+artifacts/appx/
+src/w10/frontend/.vs/
+src/w10/frontend/AppPackages/
+src/w10/frontend/Generated Files/
+src/w10/frontend/ARM/
+src/w10/frontend/x64/
+src/w10/frontend/Win32/
+src/w10/frontend/x86/
+src/w10/frontend/*.pfx

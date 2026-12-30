@@ -11,7 +11,7 @@
 struct GLRenderer;
 typedef struct GLRenderer GLRenderer;
 
-#if defined(__EMSCRIPTEN__) || defined(__ANDROID__) || defined(__SWITCH__)
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__) || defined(__SWITCH__) || defined(PLATFORM_WIN10MOBILE)
 #include <GLES3/gl3.h>
 #elif PLATFORM_PS3
 #include "ps3gl.h"

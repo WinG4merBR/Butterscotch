@@ -32,7 +32,11 @@ uint64_t nowNanos(void) {
         LARGE_INTEGER f;
         if (!QueryPerformanceFrequency(&f) || f.QuadPart == 0) {
             /* No high-res counter: fall back to GetTickCount (1 ms res). */
+#if defined(PLATFORM_WIN10MOBILE)
+            return (int64_t)GetTickCount64() * 1000000;
+#else
             return (int64_t)GetTickCount() * 1000000;
+#endif
         }
         freq = (uint64_t)f.QuadPart;
     }

@@ -1,0 +1,10 @@
+{
+  "permissions": {
+    "allow": [
+      "powershell",
+      "Shell(C:\\Program Files (x86)\\Microsoft XDE\\10.0.14393.0\\xde.exe:*)"
+    ],
+    "deny": [],
+    "defaultMode": "default"
+  }
+}

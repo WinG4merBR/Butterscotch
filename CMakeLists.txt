@@ -4,6 +4,12 @@ if(PLATFORM STREQUAL "ps3")
     set(CMAKE_TOOLCHAIN_FILE ${CMAKE_SOURCE_DIR}/cmake/ppu.cmake)
 endif()
 
+if(PLATFORM STREQUAL "win10mobile")
+    if(NOT DEFINED CMAKE_TOOLCHAIN_FILE)
+        set(CMAKE_TOOLCHAIN_FILE "${CMAKE_SOURCE_DIR}/cmake/win10mobile.cmake" CACHE PATH "toolchain file")
+    endif()
+endif()
+
 if(PLATFORM STREQUAL "vita")
     if(NOT DEFINED CMAKE_TOOLCHAIN_FILE)
       if(DEFINED ENV{VITASDK})
@@ -27,9 +33,15 @@ elseif(PLATFORM STREQUAL "switch")
 
 elseif(PLATFORM STREQUAL "webos")
     set(BACKEND "sdl2")
+elseif(PLATFORM STREQUAL "win10mobile")
+    set(BACKEND "win10mobile")
 endif()
 
 project(butterscotch C)
+
+if(PLATFORM STREQUAL "win10mobile")
+    enable_language(CXX)
+endif()
 
 if (PLATFORM STREQUAL "vita")
     include("${VITASDK}/share/vita.cmake" REQUIRED)
@@ -133,7 +145,7 @@ option(ENABLE_WAD14 "Enable support for WAD Version 14 and below" ON)
 option(ENABLE_WAD16 "Enable support for WAD Version 15/16" ON)
 option(ENABLE_WAD17 "Enable support for WAD Version 17" ON)
 option(ENABLE_LEGACY_GL "Enable the legacy OpenGL renderer" ON)
-if(PLATFORM STREQUAL "switch" OR PLATFORM STREQUAL "webos" OR PLATFORM STREQUAL "web")
+if(PLATFORM STREQUAL "switch" OR PLATFORM STREQUAL "webos" OR PLATFORM STREQUAL "web" OR PLATFORM STREQUAL "win10mobile")
     set(ENABLE_LEGACY_GL OFF CACHE BOOL "Enable the legacy OpenGL renderer" FORCE)
 endif()
 option(ENABLE_MODERN_GL "Enable the modern OpenGL renderer" ON)
@@ -193,14 +205,19 @@ list(APPEND SOURCES ${PHYSICS_SOURCES})
 
 # These platforms haven't been converted to the refactored system yet.
 # This list should NEVER grow, all new platforms should use the new system.
-if(PLATFORM STREQUAL "ps2" OR PLATFORM STREQUAL "ps3" OR PLATFORM STREQUAL "android")
+if(PLATFORM STREQUAL "ps2" OR PLATFORM STREQUAL "ps3" OR PLATFORM STREQUAL "android" OR PLATFORM STREQUAL "win10mobile")
     list(REMOVE_ITEM SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/loop.c")
 endif()
 
 # Platform specific files builds
-file(GLOB PLATFORM_SOURCES src/${PLATFORM}/*.c)
+if(PLATFORM STREQUAL "win10mobile")
+    set(PLATFORM_SOURCE_DIR src/w10)
+else()
+    set(PLATFORM_SOURCE_DIR src/${PLATFORM})
+endif()
+file(GLOB PLATFORM_SOURCES ${PLATFORM_SOURCE_DIR}/*.c)
 
-if(PLATFORM STREQUAL "android")
+if(PLATFORM STREQUAL "android" OR PLATFORM STREQUAL "win10mobile")
     add_library(butterscotch SHARED ${SOURCES} ${PLATFORM_SOURCES} ${AUDIO_SOURCES} ${DEFAULT_FONT_SOURCES})
 else()
     add_executable(butterscotch ${SOURCES} ${PLATFORM_SOURCES} ${AUDIO_SOURCES} ${DEFAULT_FONT_SOURCES})
@@ -292,7 +309,11 @@ if(ENABLE_DISCORD_RPC)
 endif()
 
 # Video playback backend
-set(VIDEO_BACKEND "ffmpeg" CACHE STRING "Video playback backend (ffmpeg or none)")
+if(PLATFORM STREQUAL "win10mobile")
+    set(VIDEO_BACKEND "none" CACHE STRING "Video playback backend (ffmpeg or none)")
+else()
+    set(VIDEO_BACKEND "ffmpeg" CACHE STRING "Video playback backend (ffmpeg or none)")
+endif()
 set(BUTTERSCOTCH_FFMPEG_STATIC_LIBS "")
 
 if(NOT VIDEO_BACKEND STREQUAL "ffmpeg" AND NOT VIDEO_BACKEND STREQUAL "none")
@@ -372,6 +393,9 @@ if(ENABLE_PHYSICS)
     target_include_directories(butterscotch_box2d PRIVATE ${CMAKE_SOURCE_DIR}/src)
     target_include_directories(butterscotch BEFORE PRIVATE ${CMAKE_SOURCE_DIR}/vendor/box2d/include)
     target_compile_definitions(butterscotch_box2d PRIVATE BOX2D_DISABLE_SIMD B2_SINGLE_THREADED)
+    if(MSVC)
+        target_compile_definitions(butterscotch_box2d PRIVATE restrict=__restrict)
+    endif()
     if(NOT MSVC)
         target_compile_options(butterscotch_box2d PRIVATE -w -fno-fast-math -ffp-contract=off)
     endif()
@@ -381,7 +405,7 @@ if(ENABLE_PHYSICS)
             PROPERTIES COMPILE_OPTIONS "-fno-fast-math;-ffp-contract=off")
     endif()
 endif()
-target_include_directories(butterscotch PRIVATE src/${PLATFORM})
+target_include_directories(butterscotch PRIVATE ${PLATFORM_SOURCE_DIR})
 target_include_directories(butterscotch PRIVATE ${CMAKE_SOURCE_DIR}/src/video)
 
 if(AUDIO_BACKEND STREQUAL "openal")
@@ -470,7 +494,11 @@ target_sources(butterscotch PRIVATE
     vendor/miniz/miniz_tinfl.c
 )
 target_include_directories(butterscotch SYSTEM PUBLIC vendor/miniz)
-target_compile_definitions(butterscotch PRIVATE MINIZ_NO_ARCHIVE_APIS MINIZ_NO_STDIO)
+if(PLATFORM STREQUAL "win10mobile")
+    target_sources(butterscotch PRIVATE vendor/miniz/miniz_zip.c)
+else()
+    target_compile_definitions(butterscotch PRIVATE MINIZ_NO_ARCHIVE_APIS MINIZ_NO_STDIO)
+endif()
 if(NOT MSVC)
     set_source_files_properties(
         vendor/miniz/miniz.c
@@ -1100,6 +1128,80 @@ elseif(PLATFORM STREQUAL "ps3")
     # mojoal calls SDL atomics/threads, so SDL2 must link after it (static link order)
     target_link_libraries(mojoal PUBLIC ${SDL2_LIBRARIES})
     target_link_libraries(butterscotch PRIVATE bzip2 sha1 ps3gl mojoal ${SDL2_LIBRARIES} gcm_sys rsx sysutil io audio rt lv2 m stb_ds stb_vorbis)
+elseif(PLATFORM STREQUAL "win10mobile")
+    if (NOT ENABLE_MODERN_GL)
+        message(FATAL_ERROR "Windows 10 Mobile requires modern gl!")
+    endif()
+    file(GLOB GL_SOURCES src/gl/*.c src/gl_common/*.c src/image/*.c)
+    target_sources(butterscotch PRIVATE ${GL_SOURCES})
+    target_include_directories(butterscotch PRIVATE ${CMAKE_SOURCE_DIR}/src/gl)
+    target_include_directories(butterscotch PRIVATE ${CMAKE_SOURCE_DIR}/src/gl_common)
+    target_include_directories(butterscotch PRIVATE ${CMAKE_SOURCE_DIR}/src/image)
+    target_sources(butterscotch PRIVATE src/audio/miniaudio/xaudio2_output.cpp)
+    # stb_image (stb_impl.c) and stb_vorbis (miniaudio OGG decoding)
+    target_include_directories(butterscotch PUBLIC vendor/stb/image)
+    target_include_directories(butterscotch PUBLIC vendor/stb/vorbis)
+    target_include_directories(butterscotch PRIVATE ${CMAKE_SOURCE_DIR}/compat/getopt)
+
+    add_compile_definitions(ENABLE_GLES PLATFORM_WIN10MOBILE WINAPI_FAMILY=WINAPI_FAMILY_APP _WIN32_WINNT=0x0A00)
+    target_compile_definitions(butterscotch PRIVATE WIN10MOBILE_EXPORTS MA_NO_RUNTIME_LINKING GL_GLEXT_PROTOTYPES)
+
+    if(MSVC)
+        add_compile_definitions(NO_STRINGS_H NO_STRTOK_R NO_STRCASECMP)
+    endif()
+
+    # ANGLE translates OpenGL ES to Direct3D 11; it is required to run the modern
+    # GL renderer inside the UWP AppContainer (Windows 10 Mobile only ships Direct3D).
+    if(DEFINED ENV{ANGLE_DIR})
+        set(ANGLE_DIR "$ENV{ANGLE_DIR}" CACHE PATH "Path to the ANGLE distribution root (contains include/ and lib/)")
+    else()
+        set(ANGLE_DIR "" CACHE PATH "Path to the ANGLE distribution root (contains include/ and lib/)")
+    endif()
+    find_path(ANGLE_INCLUDE_DIR EGL/egl.h
+        HINTS "${ANGLE_DIR}/include" "${ANGLE_DIR}"
+    )
+    string(TOLOWER "${CMAKE_SYSTEM_PROCESSOR}" _angle_arch)
+    find_library(ANGLE_EGL_LIBRARY NAMES libEGL EGL
+        HINTS "${ANGLE_DIR}/lib/${_angle_arch}" "${ANGLE_DIR}/lib" "${ANGLE_DIR}/lib/arm" "${ANGLE_DIR}/lib/x86" "${ANGLE_DIR}/lib/x64" "${ANGLE_DIR}/lib/arm64" "${ANGLE_DIR}"
+    )
+    find_library(ANGLE_GLESV2_LIBRARY NAMES libGLESv2 GLESv2
+        HINTS "${ANGLE_DIR}/lib/${_angle_arch}" "${ANGLE_DIR}/lib" "${ANGLE_DIR}/lib/arm" "${ANGLE_DIR}/lib/x86" "${ANGLE_DIR}/lib/x64" "${ANGLE_DIR}/lib/arm64" "${ANGLE_DIR}"
+    )
+    if(NOT ANGLE_INCLUDE_DIR OR NOT ANGLE_EGL_LIBRARY OR NOT ANGLE_GLESV2_LIBRARY)
+        message(FATAL_ERROR "ANGLE is required for the win10mobile target. Set -DANGLE_DIR=<path> (or ANGLE_INCLUDE_DIR/ANGLE_EGL_LIBRARY/ANGLE_GLESV2_LIBRARY) to an ANGLE build that provides EGL/EGL and GLESv2.")
+    endif()
+    target_include_directories(butterscotch PRIVATE "${ANGLE_INCLUDE_DIR}")
+
+    # Butterscotch VM/interpreter profiler
+    option(ENABLE_VM_GML_PROFILER "Enable Butterscotch VM/interpreter profiler" ON)
+    if(ENABLE_VM_GML_PROFILER)
+        add_compile_definitions(ENABLE_VM_GML_PROFILER)
+    endif()
+
+    # Butterscotch VM/interpreter tracing
+    option(ENABLE_VM_TRACING "Enable Butterscotch VM/interpreter tracing checks" ON)
+    if(ENABLE_VM_TRACING)
+        add_compile_definitions(ENABLE_VM_TRACING)
+    endif()
+
+    # Butterscotch VM opcode count profiler
+    option(ENABLE_VM_OPCODE_PROFILER "Enable Butterscotch VM opcode count profiler" OFF)
+    if(ENABLE_VM_OPCODE_PROFILER)
+        add_compile_definitions(ENABLE_VM_OPCODE_PROFILER)
+    endif()
+
+    # VM unknown/stubbed function logs
+    option(ENABLE_VM_STUB_LOGS "Enable VM unknown/stubbed function logs" ON)
+    if(ENABLE_VM_STUB_LOGS)
+        add_compile_definitions(ENABLE_VM_STUB_LOGS)
+    endif()
+
+    # XAudio2 is the native UWP audio output for the win10mobile target.
+    target_link_libraries(butterscotch PRIVATE
+        bzip2 stb_ds sha1 stb_vorbis
+        "${ANGLE_EGL_LIBRARY}" "${ANGLE_GLESV2_LIBRARY}"
+        windowsapp.lib mmdevapi.lib ole32.lib xaudio2.lib
+    )
 elseif(PLATFORM STREQUAL "vita")
 else()
     message(FATAL_ERROR "Unknown platform! ${PLATFORM}")

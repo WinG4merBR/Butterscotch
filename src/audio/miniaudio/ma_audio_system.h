@@ -37,10 +37,19 @@ typedef struct {
     float lengthSeconds;
 } AudioStreamEntry;
 
+#if defined(PLATFORM_WIN10MOBILE)
+struct MaXAudio2Output;
+#endif
+
 typedef struct {
     AudioSystem base;
+    ma_log log;
+    bool logInitialized;
     ma_engine engine;
     ma_device device;
+#if defined(PLATFORM_WIN10MOBILE)
+    struct MaXAudio2Output* xaudio2;
+#endif
     SoundInstance instances[MAX_SOUND_INSTANCES];
     int32_t nextInstanceCounter;
     FileSystem* fileSystem;

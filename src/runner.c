@@ -2833,7 +2833,9 @@ Instance* Runner_copyInstance(Runner* runner, Instance* source, bool performEven
 }
 
 static char* getExecutablePath(void) {
-#ifdef _WIN32
+#if defined(PLATFORM_WIN10MOBILE)
+    return nullptr;
+#elif defined(_WIN32)
     DWORD capacity = 512;
     for (;;) {
         wchar_t* buffer = (wchar_t*)safeMalloc((size_t)capacity * sizeof(wchar_t));
@@ -2892,6 +2894,9 @@ static char* getExecutablePath(void) {
 }
 
 static char* getCurrentWorkingDirectory(void) {
+#if defined(PLATFORM_WIN10MOBILE)
+    return nullptr;
+#else
     size_t capacity = 512;
     for (;;) {
         char* directory = (char*)safeMalloc(capacity);
@@ -2905,6 +2910,7 @@ static char* getCurrentWorkingDirectory(void) {
         if (error != ERANGE) return nullptr;
         capacity *= 2;
     }
+#endif
 }
 
 static char* resolveProgramDirectory(const char* executableName) {

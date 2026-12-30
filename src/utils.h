@@ -249,7 +249,7 @@ typedef struct {
 
 static inline void dropMappedRange(uint8_t *base, size_t off, size_t len) {
     if (!base || len == 0) return;
-#if defined(_WIN32)
+#if defined(_WIN32) && !defined(PLATFORM_WIN10MOBILE)
     static DiscardVirtualMemory_t pDiscardVirtualMemory = nullptr;
     static int checked = 0;
     if (!checked) {

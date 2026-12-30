@@ -15,6 +15,9 @@ jobs:
   Windows:
     uses: ./.github/workflows/build-windows.yml
 
+  Windows10Mobile:
+    uses: ./.github/workflows/build-win10mobile.yml
+
   macOS:
     uses: ./.github/workflows/build-macos.yml
 

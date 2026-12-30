@@ -4,7 +4,7 @@
 #include "runner.h"
 #include "file_system.h"
 
-#if defined(__EMSCRIPTEN__) || defined(__ANDROID__) || defined(__SWITCH__)
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__) || defined(__SWITCH__) || defined(PLATFORM_WIN10MOBILE)
 #include <GLES3/gl3.h>
 #elif PLATFORM_VITA
 #include <vitaGL.h>
@@ -70,7 +70,7 @@ static const char* baseFragmentShader =
 // ===[ Runtime OpenGL extension checks ]===
 
 static bool hasFBO() {
-#if !defined(__EMSCRIPTEN__) && !defined(__ANDROID__) && !defined(__VITA__) && !defined(__SWITCH__)
+#if !defined(__EMSCRIPTEN__) && !defined(__ANDROID__) && !defined(__VITA__) && !defined(__SWITCH__) && !defined(PLATFORM_WIN10MOBILE)
     return glGenFramebuffers;
 #else
     return true;
@@ -78,7 +78,10 @@ static bool hasFBO() {
 }
 
 static bool hasVAO() {
-#if !defined(__EMSCRIPTEN__) && !defined(__ANDROID__) && !defined(__VITA__) && !defined(__SWITCH__)
+#if defined(PLATFORM_WIN10MOBILE)
+    // ANGLE on Windows 10 Mobile (D3D11 feature level 9.3) only provides OpenGL ES 2.0.
+    return false;
+#elif !defined(__EMSCRIPTEN__) && !defined(__ANDROID__) && !defined(__VITA__) && !defined(__SWITCH__)
     return glGenVertexArrays;
 #else
     return true;
@@ -264,12 +267,27 @@ static GLuint compileShader(GLenum type, const char* source, bool* ok) {
     #else
     const char* actualSource = source;
     #endif
+#if defined(PLATFORM_WIN10MOBILE)
+    logInfo("GL: compileShader type=0x%X len=%zu\n", (unsigned)type, strlen(actualSource));
+#endif
     GLuint shader = glCreateShader(type);
+#if defined(PLATFORM_WIN10MOBILE)
+    logInfo("GL: glCreateShader -> %u\n", (unsigned)shader);
+#endif
     glShaderSource(shader, 1, &actualSource, nullptr);
+#if defined(PLATFORM_WIN10MOBILE)
+    logInfo("GL: glShaderSource done, compiling...\n");
+#endif
     glCompileShader(shader);
+#if defined(PLATFORM_WIN10MOBILE)
+    logInfo("GL: glCompileShader done, reading status...\n");
+#endif
 
     GLint success;
     glGetShaderiv(shader, GL_COMPILE_STATUS, &success);
+#if defined(PLATFORM_WIN10MOBILE)
+    logInfo("GL: glGetShaderiv status=%d\n", (int)success);
+#endif
     if (!success) {
         char infoLog[512];
         glGetShaderInfoLog(shader, sizeof(infoLog), nullptr, infoLog);
@@ -285,18 +303,42 @@ static GLuint compileShader(GLenum type, const char* source, bool* ok) {
 }
 
 static GLuint linkProgram(const char* name, uint32_t vertexAttributeCount, const char** vertexAttributes, GLuint vertShader, GLuint fragShader, bool *success2) {
+#if defined(PLATFORM_WIN10MOBILE)
+    logInfo("GL: linkProgram %s (vert=%u frag=%u)\n", name, (unsigned)vertShader, (unsigned)fragShader);
+#endif
     GLuint program = glCreateProgram();
+#if defined(PLATFORM_WIN10MOBILE)
+    logInfo("GL: glCreateProgram -> %u\n", (unsigned)program);
+#endif
     glAttachShader(program, vertShader);
+#if defined(PLATFORM_WIN10MOBILE)
+    logInfo("GL: attached vertex shader\n");
+#endif
     glAttachShader(program, fragShader);
+#if defined(PLATFORM_WIN10MOBILE)
+    logInfo("GL: attached fragment shader\n");
+#endif
 
     repeat(vertexAttributeCount, i) {
+#if defined(PLATFORM_WIN10MOBILE)
+        logInfo("GL: bind attrib %d '%s'\n", (int)i, vertexAttributes[i] ? vertexAttributes[i] : "(null)");
+#endif
         glBindAttribLocation(program, i, vertexAttributes[i]);
     }
 
+#if defined(PLATFORM_WIN10MOBILE)
+    logInfo("GL: glLinkProgram...\n");
+#endif
     glLinkProgram(program);
+#if defined(PLATFORM_WIN10MOBILE)
+    logInfo("GL: glLinkProgram done, reading status...\n");
+#endif
 
     GLint success;
     glGetProgramiv(program, GL_LINK_STATUS, &success);
+#if defined(PLATFORM_WIN10MOBILE)
+    logInfo("GL: glGetProgramiv link status=%d\n", (int)success);
+#endif
     if (!success) {
         char infoLog[512];
         glGetProgramInfoLog(program, sizeof(infoLog), nullptr, infoLog);
@@ -643,6 +685,9 @@ static bool compileProgram(GMLShader* gmlShader, const char* name, const char* v
     // We can only get the length of a specific uniform in OpenGL 4.3+...
     GLint maxUniformNameLength = 0;
     glGetProgramiv(shaderId, GL_ACTIVE_UNIFORM_MAX_LENGTH, &maxUniformNameLength);
+    if (maxUniformNameLength < 1) {
+        maxUniformNameLength = 256;
+    }
 
     repeat(uniformCount, b) {
         GLsizei length = 0;
@@ -691,6 +736,11 @@ static void glInit(Renderer* renderer, DataWin* dataWin) {
     renderer->dataWin = dataWin;
 
     GLVer ver = GLCommon_getGLVersion();
+#if defined(PLATFORM_WIN10MOBILE)
+    logInfo("GL: Version: %s\n", (const char*)glGetString(GL_VERSION));
+    logInfo("GL: Renderer: %s\n", (const char*)glGetString(GL_RENDERER));
+    logInfo("GL: Version parsed: %d.%d GLES=%d\n", ver.major, ver.minor, ver.isGLES ? 1 : 0);
+#endif
     if (ver.major < 2) {
         logError("GL: The modern-gl renderer requires OpenGL 2.0 or newer\n");
         abort();
@@ -753,7 +803,11 @@ static void glInit(Renderer* renderer, DataWin* dataWin) {
     } else {
         if (modernGl->isGLES) {
             vertHeader = "#version 100\nprecision highp float;\n";
+#if defined(PLATFORM_WIN10MOBILE)
+            fragHeader = "#version 100\nprecision mediump float;\n";
+#else
             fragHeader = "#version 100\nprecision highp float;\n";
+#endif
         } else {
             vertHeader = "#version 110\n";
             fragHeader = "#version 110\n";
@@ -854,9 +908,9 @@ static void glInit(Renderer* renderer, DataWin* dataWin) {
     modernGl->fogColor = 0;
     modernGl->fogEnd = 1;
     glUseProgram(modernGl->defaultShaderProgram->shaderId);
-    glUniform1f(modernGl->uAlphaTestRef->location, -1.0f);
-    glUniform4f(modernGl->uFogColor->location, 0.0f, 0.0f, 0.0f, 0.0f);
-    glUniform2f(modernGl->uFogRange->location, 1.0f, 1.0f);
+    if (modernGl->uAlphaTestRef) glUniform1f(modernGl->uAlphaTestRef->location, -1.0f);
+    if (modernGl->uFogColor) glUniform4f(modernGl->uFogColor->location, 0.0f, 0.0f, 0.0f, 0.0f);
+    if (modernGl->uFogRange) glUniform2f(modernGl->uFogRange->location, 1.0f, 1.0f);
 
     // Create VAO/VBO/EBO
     if (hasVAO()) {
@@ -1081,7 +1135,7 @@ static void glClearDepthBuffer(Renderer* renderer, float depth) {
     GLModernRenderer* modernGl = (GLModernRenderer*)renderer;
     flushBatch((GLRenderer*)renderer);
     glDepthMask(GL_TRUE);
-#if defined(__EMSCRIPTEN__) || defined(__ANDROID__) || defined(__SWITCH__)
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__) || defined(__SWITCH__) || defined(PLATFORM_WIN10MOBILE)
     glClearDepthf(depth);
 #else
     if (modernGl->isGLES) {
@@ -2614,14 +2668,19 @@ static int32_t glCreateSurface(Renderer* renderer, int32_t width, int32_t height
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, gl->surfaceTexture[surfaceIndex], 0);
     glGenRenderbuffers(1, &modernGl->surfaceDepth[surfaceIndex]);
     glBindRenderbuffer(GL_RENDERBUFFER, modernGl->surfaceDepth[surfaceIndex]);
+#if defined(PLATFORM_WIN10MOBILE)
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, width, height);
+#else
     glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, width, height);
+#endif
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, modernGl->surfaceDepth[surfaceIndex]);
     GLboolean scissorEnabled = glIsEnabled(GL_SCISSOR_TEST);
     glDisable(GL_SCISSOR_TEST);
     glClearDepthBuffer(renderer, 1.0f);
     if (scissorEnabled) glEnable(GL_SCISSOR_TEST);
-    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
-        logError("GL: Incomplete depth-capable surface %u\n", surfaceIndex);
+    GLenum fboStatus = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+    if (fboStatus != GL_FRAMEBUFFER_COMPLETE)
+        logError("GL: Incomplete depth-capable surface %u (status 0x%X)\n", surfaceIndex, (unsigned)fboStatus);
 
     gl->surfaceWidth[surfaceIndex] = width;
     gl->surfaceHeight[surfaceIndex] = height;
@@ -2696,7 +2755,11 @@ static void glSurfaceResize(Renderer* renderer, int32_t surfaceID, int32_t width
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, gl->surfaceTexture[surfaceID], 0);
     GLModernRenderer* modernGl = (GLModernRenderer*)renderer;
     glBindRenderbuffer(GL_RENDERBUFFER, modernGl->surfaceDepth[surfaceID]);
+#if defined(PLATFORM_WIN10MOBILE)
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, width, height);
+#else
     glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, width, height);
+#endif
     GLboolean scissorEnabled = glIsEnabled(GL_SCISSOR_TEST);
     glDisable(GL_SCISSOR_TEST);
     glClearDepthBuffer(renderer, 1.0f);

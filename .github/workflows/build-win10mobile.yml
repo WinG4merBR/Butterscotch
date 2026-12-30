@@ -1,0 +1,220 @@
+name: Windows 10 Mobile build
+
+on:
+  workflow_call:
+
+jobs:
+  build-win10mobile:
+    name: Build (Windows 10 ARM + x86)
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Stage ANGLE for UWP ARM and x86
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $unpacked = Join-Path $env:RUNNER_TEMP 'angle-unpacked'
+          $nupkg = Join-Path $env:RUNNER_TEMP 'angle.nupkg'
+          $stageArm = Join-Path $env:RUNNER_TEMP 'angle-arm'
+          $stageX86 = Join-Path $env:RUNNER_TEMP 'angle-x86'
+          Remove-Item $unpacked, $nupkg, $stageArm, $stageX86 -Recurse -Force -ErrorAction SilentlyContinue
+
+          Invoke-WebRequest -UseBasicParsing `
+            -Uri 'https://api.nuget.org/v3-flatcontainer/angle.windowsstore/2.1.14/angle.windowsstore.2.1.14.nupkg' `
+            -OutFile $nupkg
+          Expand-Archive $nupkg -DestinationPath $unpacked -Force
+
+          New-Item -ItemType Directory -Force -Path "$stageArm\lib", "$stageArm\bin" | Out-Null
+          Copy-Item "$unpacked\Include" "$stageArm\Include" -Recurse -Force
+          Copy-Item "$unpacked\bin\UAP\ARM\libEGL.lib" "$stageArm\lib\libEGL.lib" -Force
+          Copy-Item "$unpacked\bin\UAP\ARM\libGLESv2.lib" "$stageArm\lib\libGLESv2.lib" -Force
+          Copy-Item "$unpacked\bin\UAP\ARM\libEGL.dll" "$stageArm\bin\libEGL.dll" -Force
+          Copy-Item "$unpacked\bin\UAP\ARM\libGLESv2.dll" "$stageArm\bin\libGLESv2.dll" -Force
+
+          New-Item -ItemType Directory -Force -Path "$stageX86\lib\x86", "$stageX86\bin\x86" | Out-Null
+          Copy-Item "$unpacked\Include" "$stageX86\Include" -Recurse -Force
+          Copy-Item "$unpacked\bin\UAP\Win32\libEGL.lib" "$stageX86\lib\x86\libEGL.lib" -Force
+          Copy-Item "$unpacked\bin\UAP\Win32\libGLESv2.lib" "$stageX86\lib\x86\libGLESv2.lib" -Force
+          Copy-Item "$unpacked\bin\UAP\Win32\libEGL.dll" "$stageX86\bin\x86\libEGL.dll" -Force
+          Copy-Item "$unpacked\bin\UAP\Win32\libGLESv2.dll" "$stageX86\bin\x86\libGLESv2.dll" -Force
+
+          Write-Output "ANGLE_ARM=$stageArm" >> $env:GITHUB_ENV
+          Write-Output "ANGLE_X86=$stageX86" >> $env:GITHUB_ENV
+
+      - name: Set up MSVC ARM/UWP environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: amd64_arm
+          sdk: 10.0.19041.0
+          toolset: 14.29
+          uwp: true
+          vsversion: "2022"
+
+      - name: Build native ARM DLL
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cmake -S . -B build-win10mobile -G Ninja `
+            -DPLATFORM=win10mobile `
+            -DCMAKE_TOOLCHAIN_FILE="$PWD\cmake\win10mobile.cmake" `
+            -DCMAKE_SYSTEM_PROCESSOR=ARM `
+            -DWIN10MOBILE_SDK_VERSION=10.0.19041.0 `
+            -DCMAKE_C_COMPILER=cl `
+            -DCMAKE_CXX_COMPILER=cl `
+            -DANGLE_DIR="$env:ANGLE_ARM" `
+            -DCMAKE_BUILD_TYPE=Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build-win10mobile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force -Path build-win10mobile\Release | Out-Null
+          Copy-Item build-win10mobile\butterscotch.dll, build-win10mobile\butterscotch.lib build-win10mobile\Release\ -Force
+
+      - name: Set up MSVC x86/UWP environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: amd64_x86
+          sdk: 10.0.19041.0
+          toolset: 14.29
+          uwp: true
+          vsversion: "2022"
+
+      - name: Build native x86 DLL
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cmake -S . -B build-win10mobile-x86 -G Ninja `
+            -DPLATFORM=win10mobile `
+            -DCMAKE_TOOLCHAIN_FILE="$PWD\cmake\win10mobile.cmake" `
+            -DCMAKE_SYSTEM_PROCESSOR=x86 `
+            -DWIN10MOBILE_SDK_VERSION=10.0.19041.0 `
+            -DCMAKE_C_COMPILER=cl `
+            -DCMAKE_CXX_COMPILER=cl `
+            -DANGLE_DIR="$env:ANGLE_X86" `
+            -DCMAKE_BUILD_TYPE=Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build-win10mobile-x86
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force -Path build-win10mobile-x86\Release | Out-Null
+          Copy-Item build-win10mobile-x86\butterscotch.dll, build-win10mobile-x86\butterscotch.lib build-win10mobile-x86\Release\ -Force
+
+      - name: Build UWP ARM and x86 frontends
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $workspace = $env:GITHUB_WORKSPACE
+          $msbuild = (& "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" `
+            -latest -products * -requires Microsoft.Component.MSBuild `
+            -find 'MSBuild\**\Bin\MSBuild.exe' | Select-Object -First 1)
+          if (-not $msbuild) { throw 'MSBuild not found' }
+
+          $targets = @(
+            @{ Name = 'ARM'; Platform = 'ARM'; NativeDir = "$workspace\build-win10mobile"; AngleDir = $env:ANGLE_ARM; Built = "$workspace\src\w10\frontend\ARM\Release\Butterscotch" },
+            @{ Name = 'x86'; Platform = 'Win32'; NativeDir = "$workspace\build-win10mobile-x86"; AngleDir = $env:ANGLE_X86; Built = "$workspace\src\w10\frontend\Win32\Release\Butterscotch" }
+          )
+          foreach ($t in $targets) {
+            $msbArgs = @(
+              "$workspace\src\w10\frontend\Butterscotch.vcxproj",
+              '/nologo', '/m', '/v:m', '/t:Build',
+              '/p:Configuration=Release',
+              "/p:Platform=$($t.Platform)",
+              '/p:PlatformToolset=v142',
+              '/p:VisualStudioVersion=17.0',
+              '/p:TargetPlatformVersion=10.0.19041.0',
+              '/p:TargetPlatformMinVersion=10.0.14393.0',
+              '/p:WindowsTargetPlatformVersion=10.0.19041.0',
+              '/p:WindowsTargetPlatformMinVersion=10.0.14393.0',
+              "/p:ButterscotchNativeBuildDir=$($t.NativeDir)\",
+              "/p:AngleDir=$($t.AngleDir)\",
+              "/p:SolutionDir=$workspace\src\w10\frontend\",
+              '/p:AppxBundle=Never',
+              '/p:AppxPackageSigningEnabled=false'
+            )
+            & $msbuild @msbArgs
+            $msbuildExit = $LASTEXITCODE
+            $exe = "$($t.Built)\Butterscotch.exe"
+            if (!(Test-Path $exe)) {
+              Write-Error "Frontend $($t.Name) failed: $exe not found"
+              exit 1
+            }
+            if ($msbuildExit -ne 0) {
+              Write-Warning "MSBuild $($t.Name) exited with $msbuildExit, but the frontend executable was produced; continuing with manual packaging."
+            }
+          }
+          exit 0
+
+      - name: Package and sign universal appxbundle
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $workspace = $env:GITHUB_WORKSPACE
+          $dist = "$workspace\dist"
+          $bundleDir = "$dist\bundle"
+          Remove-Item $dist -Recurse -Force -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path $dist, $bundleDir | Out-Null
+
+          $targets = @(
+            @{ Name = 'arm'; Built = "$workspace\src\w10\frontend\ARM\Release\Butterscotch"; Native = "$workspace\build-win10mobile\butterscotch.dll"; AngleBin = "$env:ANGLE_ARM\bin"; Appx = "$dist\Butterscotch_1.0.0.0_arm.appx"; Layout = "$dist\layout-arm" },
+            @{ Name = 'x86'; Built = "$workspace\src\w10\frontend\Win32\Release\Butterscotch"; Native = "$workspace\build-win10mobile-x86\butterscotch.dll"; AngleBin = "$env:ANGLE_X86\bin\x86"; Appx = "$dist\Butterscotch_1.0.0.0_x86.appx"; Layout = "$dist\layout-x86" }
+          )
+          foreach ($t in $targets) {
+            if (!(Test-Path "$($t.Built)\AppxManifest.xml")) { throw "AppxManifest.xml missing for $($t.Name)" }
+            New-Item -ItemType Directory -Force -Path $t.Layout | Out-Null
+            Get-ChildItem $t.Built -File | Where-Object { $_.Extension -notin '.pdb', '.lib', '.exp' } |
+              Copy-Item -Destination $t.Layout -Force
+            Copy-Item "$workspace\src\w10\frontend\Assets" "$($t.Layout)\Assets" -Recurse -Force
+            Copy-Item $t.Native "$($t.Layout)\butterscotch.dll" -Force
+            Copy-Item "$($t.AngleBin)\libEGL.dll" "$($t.Layout)\libEGL.dll" -Force
+            Copy-Item "$($t.AngleBin)\libGLESv2.dll" "$($t.Layout)\libGLESv2.dll" -Force
+          }
+
+          $manifestText = Get-Content "$($targets[0].Layout)\AppxManifest.xml" -Raw
+          if ($manifestText -notmatch 'Publisher="([^"]+)"') { throw 'Publisher not found in AppxManifest.xml' }
+          $publisher = $Matches[1]
+
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert `
+            -Subject $publisher `
+            -CertStoreLocation 'Cert:\CurrentUser\My' `
+            -KeyExportPolicy Exportable `
+            -KeyLength 2048 `
+            -KeyAlgorithm RSA `
+            -HashAlgorithm SHA256 `
+            -NotAfter (Get-Date).AddYears(5)
+          Export-Certificate -Cert $cert -FilePath "$dist\Butterscotch.cer" | Out-Null
+
+          $password = 'butterscotch'
+          $pfx = "$dist\sign.pfx"
+          Export-PfxCertificate -Cert $cert -FilePath $pfx `
+            -Password (ConvertTo-SecureString $password -AsPlainText -Force) | Out-Null
+
+          $sdkBin = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Directory |
+            Where-Object { $_.Name -match '^10\.0\.' } |
+            Sort-Object Name -Descending |
+            Select-Object -First 1
+          $makeappx = Join-Path $sdkBin.FullName 'x64\makeappx.exe'
+          $signtool = Join-Path $sdkBin.FullName 'x64\signtool.exe'
+
+          foreach ($t in $targets) {
+            & $makeappx pack /d $t.Layout /p $t.Appx /o
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & $signtool sign /fd SHA256 /f $pfx /p $password $t.Appx
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            Copy-Item $t.Appx "$bundleDir\Butterscotch_1.0.0.0_$($t.Name).appx" -Force
+          }
+
+          $bundle = "$dist\Butterscotch.appxbundle"
+          & $makeappx bundle /d $bundleDir /p $bundle /bv 1.0.0.0 /o
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $signtool sign /fd SHA256 /f $pfx /p $password $bundle
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          Remove-Item $pfx -Force
+          Get-ChildItem $dist -File | Select-Object Name, Length, LastWriteTime | Format-Table -AutoSize
+
+      - name: Upload certificate and appxbundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: butterscotch-win10mobile
+          path: |
+            dist/Butterscotch.cer
+            dist/Butterscotch.appxbundle

@@ -22229,6 +22229,9 @@ static MA_INLINE HRESULT ma_IAudioCaptureClient_GetNextPacketSize(ma_IAudioCaptu
 #if defined(MA_WIN32_UWP)
 /* mmdevapi Functions */
 typedef HRESULT (WINAPI * MA_PFN_ActivateAudioInterfaceAsync)(const wchar_t* deviceInterfacePath, const IID* riid, MA_PROPVARIANT* activationParams, ma_IActivateAudioInterfaceCompletionHandler* completionHandler, ma_IActivateAudioInterfaceAsyncOperation** activationOperation);
+#if defined(MA_NO_RUNTIME_LINKING)
+extern HRESULT WINAPI ActivateAudioInterfaceAsync(const wchar_t* deviceInterfacePath, const IID* riid, MA_PROPVARIANT* activationParams, ma_IActivateAudioInterfaceCompletionHandler* completionHandler, ma_IActivateAudioInterfaceAsyncOperation** activationOperation);
+#endif
 #endif
 
 /* Avrt Functions */
@@ -23381,7 +23384,7 @@ typedef struct
 
 static ma_result ma_context_get_IAudioClient__wasapi(ma_context* pContext, ma_device_type deviceType, const ma_device_id* pDeviceID, ma_uint32 loopbackProcessID, ma_bool32 loopbackProcessExclude, ma_IAudioClient** ppAudioClient, ma_WASAPIDeviceInterface** ppDeviceInterface)
 {
-#if !defined(_MSC_VER) || defined(__clang__)
+#if !defined(_MSC_VER) || defined(__clang__) || defined(MA_WIN32_UWP)
     ma_result result;
     ma_bool32 usingProcessLoopback = MA_FALSE;
     MA_AUDIOCLIENT_ACTIVATION_PARAMS audioclientActivationParams;
@@ -25120,6 +25123,9 @@ static ma_result ma_context_init__wasapi(ma_context* pContext, const ma_context_
 
     #if defined(MA_WIN32_UWP)
     {
+    #if defined(MA_NO_RUNTIME_LINKING)
+        pContext->wasapi.ActivateAudioInterfaceAsync = (MA_PFN_ActivateAudioInterfaceAsync)ActivateAudioInterfaceAsync;
+    #else
         /* Link to mmdevapi so we can get access to ActivateAudioInterfaceAsync(). */
         pContext->wasapi.hMMDevapi = ma_dlopen(ma_context_get_log(pContext), "mmdevapi.dll");
         if (pContext->wasapi.hMMDevapi) {
@@ -25131,6 +25137,7 @@ static ma_result ma_context_init__wasapi(ma_context* pContext, const ma_context_
         } else {
             return MA_NO_BACKEND;   /* Failed to load mmdevapi.dll which is required for ActivateAudioInterfaceAsync() */
         }
+    #endif
     }
     #endif
 

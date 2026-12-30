@@ -11,6 +11,9 @@
 #ifdef _WIN32
 #include <direct.h>
 #include <windows.h>
+#if defined(PLATFORM_WIN10MOBILE)
+#include <io.h>
+#endif
 #define overlayMkdir(path) _mkdir(path)
 #define overlayRmdir(path) _rmdir(path)
 #else
@@ -39,7 +42,16 @@ static inline char* normalizePath(const char* path) {
 }
 
 static bool isAbsolute(const char* path) {
-    return path != nullptr && path[0] == '/';
+    if (path == nullptr || path[0] == '\0') return false;
+    if (path[0] == '/') return true;
+#ifdef _WIN32
+    if (path[0] == '\\') return true;
+    char first = path[0];
+    if (((first >= 'A' && first <= 'Z') || (first >= 'a' && first <= 'z')) && path[1] == ':') {
+        return true;
+    }
+#endif
+    return false;
 }
 
 // Joins basePath (assumed to end with '/') with a relative path. Absolute inputs pass through as-is.
@@ -353,6 +365,20 @@ static void listSingleDir(FileSystemDirEntry** list, const char* fullDir) {
     search[dirLen] = '/';
     search[dirLen + 1] = '*';
     search[dirLen + 2] = '\0';
+#if defined(PLATFORM_WIN10MOBILE)
+    // The AppContainer only allows the UCRT file APIs; go through _findfirst/_findnext.
+    struct _finddata_t findData;
+    intptr_t h = _findfirst(search, &findData);
+    free(search);
+    if (h == -1) return;
+    do {
+        const char* name = findData.name;
+        if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) continue;
+        bool isDir = (findData.attrib & _A_SUBDIR) != 0;
+        dirListPush(list, name, isDir);
+    } while (_findnext(h, &findData) == 0);
+    _findclose(h);
+#else
     WIN32_FIND_DATAA findData;
     HANDLE h = FindFirstFileA(search, &findData);
     free(search);
@@ -364,6 +390,7 @@ static void listSingleDir(FileSystemDirEntry** list, const char* fullDir) {
         dirListPush(list, name, isDir);
     } while (FindNextFileA(h, &findData));
     FindClose(h);
+#endif
 #else
     DIR* dir = opendir(fullDir);
     if (dir == nullptr) return;
@@ -416,16 +443,15 @@ static FileSystemVtable overlayFileSystemVtable;
 static char* withTrailingSlash(const char* path) {
     if (path == nullptr || path[0] == '\0') return safeStrdup("./");
     size_t len = strlen(path);
-    char last = path[len - 1];
-    if (last == '/' || last == '\\') {
-        char* out = safeStrdup(path);
-        if (last == '\\') out[len - 1] = '/';
-        return out;
-    }
     char* out = (char *)safeMalloc(len + 2);
     memcpy(out, path, len);
-    out[len] = '/';
-    out[len + 1] = '\0';
+    for (size_t i = 0; i < len; i++) {
+        if (out[i] == '\\') out[i] = '/';
+    }
+    if (out[len - 1] != '/') {
+        out[len++] = '/';
+    }
+    out[len] = '\0';
     return out;
 }
 
